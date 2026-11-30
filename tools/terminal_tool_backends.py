@@ -65,10 +65,12 @@ _CONTAINER_KEYS = (
     ("docker_env", {}), ("docker_run_as_host_user", False), ("docker_extra_args", []),
     ("docker_shm_size", "1g"), ("docker_network", True), ("docker_persist_across_processes", True),
     ("docker_shared_container_key", ""), ("docker_orphan_reaper", True), ("docker_snap_compat", False),
-    ("docker_image_pinned", False),
+    ("docker_image_pinned", False), ("docker_auto_remove", False), ("docker_network_name", None),
 )
 _DOCKER_KWARGS = (
     ("profile_scope", "docker_profile_scope", None),
+    ("auto_remove", "docker_auto_remove", False),
+    ("network_name", "docker_network_name", None),
     ("volumes", "docker_volumes", []), ("auto_mount_cwd", "docker_mount_cwd_to_workspace", False),
     ("forward_env", "docker_forward_env", []), ("env", "docker_env", {}),
     ("run_as_host_user", "docker_run_as_host_user", False), ("network", "docker_network", True),

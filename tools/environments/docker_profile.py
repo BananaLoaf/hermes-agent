@@ -35,7 +35,6 @@ def profile_scope() -> dict | None:
     return dict(profile=profile, profile_home=str(home), name=name, deployment=deployment,
                 identity=identity,
                 **firewall_config(),
-                mask_source=terminal_env('TERMINAL_DOCKER_MASK_SOURCE', ''),
                 hidden_files=json.loads(terminal_env('TERMINAL_DOCKER_HIDDEN_FILES', '[]')))
 
 
@@ -81,6 +80,8 @@ def creation_lock(scope: dict | None):
 
 
 def connect(environment, task_label, profile_name, egress_label, network):
+    from tools.environments.docker_profile_runtime import ensure_network
+    ensure_network(environment)
     scope = environment._profile_scope
     if scope is None:
         reused = environment._persist_across_processes and environment._attach_existing_container(task_label, profile_name, egress_label, network)
@@ -98,7 +99,8 @@ def connect(environment, task_label, profile_name, egress_label, network):
                          'hermes-terminal-deployment'))
             if not owned:
                 raise RuntimeError('Profile Docker name belongs to another owner; refusing to replace it')
-            if labels.get('hermes-terminal-config-hash') == environment._labels['hermes-terminal-config-hash']:
+            if (labels.get('hermes-terminal-config-hash') == environment._labels['hermes-terminal-config-hash']
+                    and (current.get('State', {}).get('Running') or not environment._auto_remove)):
                 if not current.get('State', {}).get('Running'):
                     started = run_capture([environment._docker_exe, 'start', current['Id']], timeout=30)
                     if started.returncode:

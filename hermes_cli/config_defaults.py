@@ -298,8 +298,9 @@ DEFAULT_CONFIG = {
         "isolation_scope": "default",  # profile: one persistent Docker container per profile
         "docker_container_name": "",
         "docker_deployment_id": "",
-        "docker_mask_source": "",  # Filler file on the Docker daemon host for hidden mounts
-        "docker_hidden_files": [],  # In-container file paths covered by the read-only filler
+        "docker_network_name": None,  # Optional named bridge, created on first use
+        "docker_auto_remove": False,  # Docker removes the container when it stops
+        "docker_hidden_files": [],  # In-container file paths denied by AppArmor
         "docker_firewall_image": "",  # Empty disables the profile firewall
         "docker_denied_cidrs": [],  # IPv4 addresses and subnets denied for the profile
         "backend": "local",

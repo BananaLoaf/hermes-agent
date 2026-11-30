@@ -2,7 +2,7 @@
 import hashlib
 import json
 import logging
-from .docker_profile_mounts import bind_spec, normalize_mounts
+from .docker_profile_mounts import bind_spec, normalize_mounts, hidden_paths
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,7 @@ def prepare_mounts(environment, volumes, extra_args):
         raise ValueError('Profile Docker scope requires persistent filesystem and cross-process reuse')
     mounts = normalize_mounts(volumes or [], scope)
     environment._profile_mounts = mounts
+    environment._hidden_paths = hidden_paths(scope)
     return mounts
 
 
@@ -38,7 +39,7 @@ def apply_profile_labels(environment, image, resources, user_args, extra, *, req
     scope = environment._profile_scope
     if not scope:
         return
-    material = dict(image=image, requested=requested, mounts=environment._profile_mounts, resources=resources,
+    material = dict(image=image, requested=requested, auto_remove=environment._auto_remove, apparmor_profile=environment._apparmor_profile, mounts=environment._profile_mounts, resources=resources,
                     user=user_args, extra=extra, env=environment._env,
                     forward_env=environment._forward_env,
                     automatic_mounts=environment._labels.get('hermes-environment', ''),
@@ -63,3 +64,22 @@ def claims_target(args: list[str], target: str) -> bool:
         if arg == '--mount' and f'target={target}' in value.split(','):
             return True
     return False
+
+
+def ensure_network(environment) -> None:
+    """Create the explicitly selected profile bridge before its first container starts."""
+    from tools.environments.remote_common import run_capture
+
+    name = environment._network_name
+    if not name or name in {'bridge', 'host', 'none'} or name.startswith('container:'):
+        return
+    inspect = [environment._docker_exe, 'network', 'inspect', name]
+    if run_capture(inspect, timeout=15).returncode == 0:
+        return
+    created = run_capture(
+        [environment._docker_exe, 'network', 'create', '--driver=bridge', '--ipv6=false',
+         '--opt', 'com.docker.network.bridge.enable_icc=false', name], timeout=30,
+    )
+    # Another profile may have created the same deployment network concurrently.
+    if created.returncode and run_capture(inspect, timeout=15).returncode:
+        raise RuntimeError(f'Cannot create terminal Docker network {name}: ' + created.stderr.strip())

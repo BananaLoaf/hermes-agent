@@ -686,6 +686,8 @@ class DockerEnvironment(BaseEnvironment):
         run_as_host_user: bool = False,
         extra_args: list | None = None,
         persist_across_processes: bool = True,
+        auto_remove: bool = False,
+        network_name: str | None = None,
         shm_size: str = _DEFAULT_SHM_SIZE,
         shared_container_key: str = "",
         snap_compat: bool = False,
@@ -695,10 +697,16 @@ class DockerEnvironment(BaseEnvironment):
             cwd = "/root"
         super().__init__(cwd=cwd, timeout=timeout)
         self._profile_scope = profile_scope
+        self._hidden_paths = []
+        self._apparmor_profile = ""
         if profile_scope:
             task_id = 'docker-profile:' + profile_scope['identity']
         self._persistent = persistent_filesystem
         self._persist_across_processes = persist_across_processes
+        self._auto_remove = auto_remove
+        self._network_name = network_name
+        if network_name:
+            extra_args = [*(extra_args or []), "--network=" + network_name]
         # Set by terminal_tool._create_environment for session-scoped containers
         # (docker + container_persistent: false): removed at session close/idle timeout.
         self._session_scoped = False
@@ -739,6 +747,8 @@ class DockerEnvironment(BaseEnvironment):
 
         # Resolved once so it works when /usr/local/bin is not in PATH (macOS services).
         self._docker_exe = find_docker() or "docker"
+        from tools.environments.docker_apparmor import configure
+        apparmor_args = configure(self, validated_extra)
 
         passive_start = self._profile_scope is not None and "firewall" in self._profile_scope
         self._idle_command = ["sleep", "infinity"]
@@ -768,7 +778,7 @@ class DockerEnvironment(BaseEnvironment):
         logger.info("Docker volume_args: %s", volume_args)
         # docker_extra_args go last so they can override defaults.
         all_run_args = (
-            security_args + user_args + writable_args + resource_args
+            security_args + apparmor_args + user_args + writable_args + resource_args
             + egress_host_args + volume_args + env_args + validated_extra)
         logger.info("Docker run_args: %s", all_run_args)
 
@@ -805,6 +815,8 @@ class DockerEnvironment(BaseEnvironment):
         reused = connect(self, task_label, profile_name, egress_label, network)
         if reused:
             strip_sandbox_privileges(self._docker_exe, self._container_id)
+        from tools.environments.docker_apparmor import verify
+        verify(self)
         reclaim_sandbox_files(self._docker_exe, self._container_id, self._sandbox_mounts)
 
         # Init-time env forwarding args seed the snapshot.
@@ -1006,6 +1018,9 @@ class DockerEnvironment(BaseEnvironment):
                     logger.warning("Failed to remove mismatched container %s: %s", container_id[:12], e)
                 return False
 
+        if state != "running" and self._auto_remove:
+            run_capture([self._docker_exe, "rm", "-f", container_id], timeout=30, check=True)
+            return False
         if state != "running":
             err = self._start_container(container_id)
             if err is not None:
@@ -1051,6 +1066,7 @@ class DockerEnvironment(BaseEnvironment):
             # own /init PID 1, so adding --init there creates two competing inits and breaks startup
             # (#34628).
             self._docker_exe, "run", "-d",
+            *(["--rm"] if self._auto_remove else []),
             *([] if self._image_uses_s6_init or self._snap_compat else ["--init"]),
             "--name", name,
             *label_args,
@@ -1217,6 +1233,8 @@ class DockerEnvironment(BaseEnvironment):
     def execute(self, command: str, cwd: str = "", **kwargs) -> dict:
         """Execute a command; if the container was removed out-of-band (idle reaper,
         docker prune, OOM, daemon restart) recreate it and retry once."""
+        if self._container_id is None and self._profile_scope:
+            self._recreate_container()
         result = super().execute(command, cwd, **kwargs)
         if (
             result.get("returncode", 0) != 0

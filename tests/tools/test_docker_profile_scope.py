@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import threading
+from unittest.mock import create_autospec
 
 import pytest
 
@@ -12,7 +13,7 @@ from hermes_constants import set_hermes_home_override, reset_hermes_home_overrid
 from tools.terminal_scope import install_and_reset_profile_terminal_scope
 from tools.environments import docker as docker_env
 from tools.environments.docker_profile import profile_scope
-from tools.environments.docker_profile_mounts import normalize_mounts
+from tools.environments.docker_profile_mounts import normalize_mounts, hidden_paths
 
 @pytest.fixture
 def profiles(tmp_path, monkeypatch):
@@ -46,6 +47,9 @@ def selected(home):
 class Daemon:
     def __init__(self):
         self.containers = {}
+        self.networks = set()
+        self.policies = {}
+        self.security_options = ['name=apparmor']
         self.calls = []
         self.lock = threading.RLock()
         self.serial = 0
@@ -55,10 +59,25 @@ class Daemon:
             self.calls.append(args)
             verb = args[1]
             out, err, code = '', '', 0
-            if verb == 'inspect' and '--format' in args:
+            if verb == 'info':
+                out = json.dumps(self.security_options)
+            elif verb == 'run' and '--cap-add=MAC_ADMIN' in args:
+                policy = kwargs['input']
+                name = policy.split('profile ', 1)[1].split(' ', 1)[0]
+                self.policies[name] = policy
+            elif verb == 'network':
+                name = args[-1]
+                if args[2] == 'inspect' and name not in self.networks:
+                    code, err = 1, 'network not found'
+                elif args[2] == 'create':
+                    self.networks.add(name)
+                    out = name
+            elif verb == 'inspect' and '--format' in args:
                 value = next((v for v in self.containers.values() if args[-1] == v['Id']), None)
                 template = args[args.index('--format') + 1]
-                if value and 'FinishedAt' in template:
+                if value and '.AppArmorProfile' in template:
+                    out = value.get('AppArmorProfile', 'docker-default')
+                elif value and 'FinishedAt' in template:
                     out = '2000-01-01T00:00:00Z'
                 elif value and 'hermes-terminal-scope' in template:
                     out = value['Config']['Labels'].get('hermes-terminal-scope', '')
@@ -72,15 +91,16 @@ class Daemon:
                     out = json.dumps([value])
                 else:
                     code, err = 1, 'Error: No such object: ' + args[2]
-            elif verb == 'run' and '-d' in args:
+            elif verb == 'create' or verb == 'run' and '-d' in args:
                 name = args[args.index('--name') + 1]
                 assert name not in self.containers, 'duplicate profile container creation'
                 self.serial += 1
                 labels = {args[i + 1].split('=', 1)[0]: args[i + 1].split('=', 1)[1]
                           for i, value in enumerate(args) if value == '--label'}
                 caps = [args[i + 1] for i, arg in enumerate(args) if arg == '--cap-add']
-                value = dict(Id=f'container-{self.serial}', Config=dict(Labels=labels), State=dict(Running=True),
-                             HostConfig=dict(NetworkMode='terminal-network', Privileged=False, CapAdd=caps))
+                value = dict(Id=f'container-{self.serial}', Config=dict(Labels=labels), State=dict(Running=verb == 'run'),
+                             HostConfig=dict(NetworkMode='terminal-network', Privileged=False, CapAdd=caps),
+                             AppArmorProfile=next((arg.split('apparmor=', 1)[1] for arg in args if arg.startswith('--security-opt=apparmor=')), 'docker-default'))
                 self.containers[name] = value
                 out = value['Id']
             elif verb in ('start', 'stop', 'rm'):
@@ -101,8 +121,9 @@ class Daemon:
 def daemon(monkeypatch):
     daemon = Daemon()
     from tools.environments import remote_common
-    monkeypatch.setattr(remote_common, 'run_capture', daemon)
-    monkeypatch.setattr(docker_env, 'run_capture', daemon)
+    capture = create_autospec(remote_common.run_capture, side_effect=daemon)
+    monkeypatch.setattr(remote_common, 'run_capture', capture)
+    monkeypatch.setattr(docker_env, 'run_capture', capture)
     monkeypatch.setattr(docker_env, '_ensure_docker_available', lambda: None)
     monkeypatch.setattr(docker_env, '_image_uses_init_entrypoint', lambda *args: False)
     monkeypatch.setattr(docker_env, 'find_docker', lambda: 'docker')
@@ -115,10 +136,10 @@ def daemon(monkeypatch):
     assert docker_env.DockerEnvironment.wait_for_all_teardowns(timeout=5)
 
 
-def environment(home, image='image-one', memory=0):
+def environment(home, image='image-one', memory=0, extra_args=None, network_name=None):
     with selected(home) as scope:
         return docker_env.DockerEnvironment(image=image, cwd='/workspace', cpu=0, memory=memory, disk=0,
-            task_id='same-session-id', profile_scope=scope, persistent_filesystem=True)
+            task_id='same-session-id', profile_scope=scope, persistent_filesystem=True, extra_args=extra_args, network_name=network_name)
 
 
 def test_profile_reuse_restart_configuration_and_foreign_ownership(profiles, daemon):
@@ -264,9 +285,10 @@ def test_mount_placeholders_and_explicit_sources(profiles):
 def test_hidden_masks_are_ordered_and_cannot_have_unmasked_mount_aliases(profiles):
     with selected(profiles[0]) as scope:
         parent = dict(source='/host/profiles/alice', target='/profile')
-        scope |= {'mask_source': '/admin/filler', 'hidden_files': ['/profile/config.yaml']}
+        scope |= {'hidden_files': ['/profile/config.yaml']}
         mounts = normalize_mounts([parent], scope)
-        assert mounts[-1]['hidden'] and mounts[-1]['read_only']
+        assert len(mounts) == 1 and not mounts[0]['hidden']
+        assert hidden_paths(scope) == ['/profile/config.yaml']
         with pytest.raises(ValueError, match='explicit directory mount'):
             normalize_mounts([], scope)
         with pytest.raises(ValueError, match='second mount'):
@@ -275,18 +297,16 @@ def test_hidden_masks_are_ordered_and_cannot_have_unmasked_mount_aliases(profile
             normalize_mounts([parent | {'hidden': True}], scope)
 
 
-def test_mask_source_setting_is_profile_scoped(profiles):
+def test_runtime_mask_paths_are_profile_scoped(profiles):
     for index, home in enumerate(profiles):
         config = json.loads((home / 'config.yaml').read_text())
-        config['terminal']['docker_mask_source'] = f'/admin/filler-{index}'
-        config['terminal']['docker_hidden_files'] = ['/profile/config.yaml']
+        config['terminal']['docker_hidden_files'] = [f'/profile/secret-{index}']
         (home / 'config.yaml').write_text(json.dumps(config))
         with selected(home) as scope:
             parent = dict(source=f'/host/profiles/{home.name}', target='/profile', read_only=True)
             mounts = normalize_mounts([parent], scope)
-            assert mounts[-1]['source'] == f'/admin/filler-{index}'
-            with pytest.raises(ValueError, match='docker_mask_source'):
-                normalize_mounts([parent], scope | {'mask_source': ''})
+            assert len(mounts) == 1
+            assert hidden_paths(scope) == [f'/profile/secret-{index}']
             for entry in ({'target': '/data'},
                           {'target': '/data', 'source': ''}, {'target': '/data', 'source': None}):
                 with pytest.raises(ValueError, match='explicit source'):
@@ -405,17 +425,24 @@ def test_profile_uses_only_configured_binds_and_masks(profiles, daemon, monkeypa
 
     monkeypatch.setattr(docker_env, '_readonly_skill_mount_args', unexpected_mounts)
     with selected(profile) as scope:
-        scope.update(mask_source='/admin/filler', hidden_files=[f'{target}/auth.json'])
+        scope.update(hidden_files=[f'{target}/auth.json'])
         docker_env.DockerEnvironment(image='image-one', cwd=target, profile_scope=scope,
                                      persistent_filesystem=True, volumes=mounts)
         attachment = str(profile / 'attachments' / 'one.pdf')
         assert credential_files.to_agent_visible_cache_path(attachment) == attachment
         assert credential_files.from_agent_visible_cache_path(attachment) == attachment
 
-    creates = [args for args in daemon.calls if args[1] == 'run' and '--mount' in args]
+    creates = [args for args in daemon.calls if args[1] == 'run' and '-d' in args and '--mount' in args]
     assert len(creates) == 1 and '-d' in creates[0]
     assert f'type=bind,source=/host/alice,target={target},readonly' in creates[0]
-    assert f'type=bind,source=/admin/filler,target={target}/auth.json,readonly' in creates[0]
+    assert not any('/admin/filler' in arg for arg in creates[0])
+    name, policy = next(iter(daemon.policies.items()))
+    assert f'--security-opt=apparmor={name}' in creates[0]
+    assert f'deny \"{target}/auth.json\" mrwklx,' in policy
+    loader = next(args for args in daemon.calls if '--cap-add=MAC_ADMIN' in args)
+    assert daemon.calls.index(loader) < daemon.calls.index(creates[0])
+    assert '--network=none' in loader and '--cap-add=SYS_CHROOT' in loader
+    assert '--cap-add=MAC_ADMIN' not in creates[0] and '--cap-add=SYS_CHROOT' not in creates[0]
 
 
 def test_resource_setting_change_replaces_only_its_profile(profiles, daemon, monkeypatch):
@@ -424,3 +451,124 @@ def test_resource_setting_change_replaces_only_its_profile(profiles, daemon, mon
     changed = environment(profiles[0], memory=1024)
     assert changed._container_id != alice._container_id
     assert environment(profiles[1])._container_id == bob._container_id
+
+
+@pytest.mark.parametrize('auto_remove', [False, True])
+def test_auto_remove_config_controls_profile_container_stop_and_reuse(profiles, daemon, auto_remove):
+    from tools import terminal_tool
+    from tools.terminal_tool_backends import _create_environment
+
+    home = profiles[0]
+    path = home / 'config.yaml'
+    config = json.loads(path.read_text())
+    config['terminal']['docker_auto_remove'] = auto_remove
+    path.write_text(json.dumps(config))
+
+    def create():
+        with selected(home):
+            resolved = terminal_tool._get_env_config()
+            assert resolved['docker_auto_remove'] is auto_remove
+            return _create_environment('docker', image='image-one', cwd='/workspace', timeout=60,
+                                       container_config=resolved)
+
+    first = create()
+    run = next(call for call in daemon.calls if call[1] == 'run' and '-d' in call)
+    assert ('--rm' in run) is auto_remove
+    assert create()._container_id == first._container_id
+    name = first._profile_scope['name']
+    daemon.containers[name]['State']['Running'] = False
+    daemon.calls.clear()
+    second = create()
+    if auto_remove:
+        assert second._container_id != first._container_id
+        assert not any(call[1] == 'start' for call in daemon.calls)
+    else:
+        assert second._container_id == first._container_id
+        assert any(call[1] == 'start' for call in daemon.calls)
+
+
+def test_named_profile_network_is_created_before_first_container_and_shared(profiles, daemon):
+    network = 'client-one-terminal'
+    environment(profiles[0], network_name=network)
+    environment(profiles[1], network_name=network)
+    created = [call for call in daemon.calls if call[1:3] == ['network', 'create']]
+    assert len(created) == 1
+    assert '--driver=bridge' in created[0]
+    assert '--ipv6=false' in created[0]
+    assert 'com.docker.network.bridge.enable_icc=false' in created[0]
+    first_run = next(call for call in daemon.calls if call[1] == 'run' and '-d' in call)
+    assert daemon.calls.index(created[0]) < daemon.calls.index(first_run)
+    assert daemon.networks == {network}
+
+
+def test_network_creation_failure_prevents_profile_container_start(profiles, daemon, monkeypatch):
+    from tools.environments import remote_common
+
+    def fail_create(args, **kwargs):
+        if args[1:3] == ['network', 'create']:
+            return subprocess.CompletedProcess(args, 1, '', 'permission denied')
+        return daemon(args, **kwargs)
+
+    monkeypatch.setattr(remote_common, 'run_capture', fail_create)
+    with pytest.raises(RuntimeError, match='Cannot create terminal Docker network.*permission denied'):
+        environment(profiles[0], network_name='client-one-terminal')
+    assert not any(call[1] == 'run' and '-d' in call for call in daemon.calls)
+
+
+@pytest.mark.parametrize('name', [None, 'client-one-terminal'])
+def test_network_name_config_reaches_docker_without_extra_arguments(profiles, daemon, name):
+    from tools import terminal_tool
+    from tools.terminal_tool_backends import _create_environment
+
+    home = profiles[0]
+    path = home / 'config.yaml'
+    config = json.loads(path.read_text())
+    config['terminal']['docker_network_name'] = name
+    path.write_text(json.dumps(config))
+    with selected(home):
+        resolved = terminal_tool._get_env_config()
+        assert resolved['docker_network_name'] == name
+        assert resolved['docker_extra_args'] == []
+        _create_environment('docker', image='image-one', cwd='/workspace', timeout=60,
+                            container_config=resolved)
+    run = next(call for call in daemon.calls if call[1] == 'run' and '-d' in call)
+    assert [arg for arg in run if arg.startswith('--network=')] == (['--network=' + name] if name else [])
+    assert daemon.networks == ({name} if name else set())
+
+
+
+@pytest.mark.parametrize('failure', ['unsupported', 'load', 'unconfined'])
+def test_apparmor_failure_never_initializes_unprotected_terminal(profiles, daemon, monkeypatch, failure):
+    from tools.environments import remote_common
+
+    def fail(args, **kwargs):
+        if failure == 'load' and '--cap-add=MAC_ADMIN' in args:
+            return subprocess.CompletedProcess(args, 1, '', 'policy load refused')
+        if failure == 'unconfined' and '{{.AppArmorProfile}}' in args:
+            return subprocess.CompletedProcess(args, 0, 'unconfined', '')
+        return daemon(args, **kwargs)
+
+    if failure == 'unsupported':
+        daemon.security_options = ['name=seccomp']
+    monkeypatch.setattr(remote_common, 'run_capture', fail)
+    monkeypatch.setattr(docker_env.subprocess, 'run', fail)
+    monkeypatch.setattr(docker_env.DockerEnvironment, 'init_session', lambda _: pytest.fail('Unprotected terminal must not initialize'))
+    profile = profiles[0]
+    with selected(profile) as scope:
+        scope['hidden_files'] = [str(profile / '.env')]
+        with pytest.raises(RuntimeError, match='AppArmor'):
+            docker_env.DockerEnvironment(image='image-one', cwd='/workspace', profile_scope=scope,
+                persistent_filesystem=True, volumes=[dict(source='/host/alice', target=str(profile), read_only=True)])
+    assert not daemon.containers
+
+
+@pytest.mark.parametrize('argument', ['--privileged', '--security-opt=apparmor=unconfined', '--security-opt=apparmor:unconfined'])
+def test_hidden_paths_cannot_disable_apparmor(profiles, daemon, argument):
+    profile = profiles[0]
+    with selected(profile) as scope:
+        scope['hidden_files'] = [str(profile / '.env')]
+        with pytest.raises(ValueError, match='cannot override AppArmor'):
+            docker_env.DockerEnvironment(image='image-one', cwd='/workspace', profile_scope=scope,
+                persistent_filesystem=True, volumes=[dict(source='/host/alice', target=str(profile), read_only=True)],
+                extra_args=[argument])
+    assert not daemon.containers

@@ -89,7 +89,7 @@ _TERMINAL_ENV_MAPPINGS = {
         "ssh_host", "ssh_user", "ssh_port", "ssh_key", "container_cpu", "container_memory",
         "container_disk", "container_persistent", "docker_volumes", "docker_env", "docker_extra_args",
         "docker_shm_size", "docker_mount_cwd_to_workspace", "docker_network", "docker_run_as_host_user",
-        "docker_snap_compat",
+        "docker_snap_compat", "docker_auto_remove", "docker_network_name",
         "docker_persist_across_processes", "docker_shared_container_key", "docker_orphan_reaper",
         "sandbox_dir", "persistent_shell",
     )
@@ -148,7 +148,7 @@ def _mirror_config_to_env(defaults, _file_has_terminal_config):
             if not _is_gateway:
                 os.environ[env_var] = str(val)
         elif _file_has_terminal_config or env_var not in os.environ:
-            os.environ[env_var] = json.dumps(val) if isinstance(val, (list, dict)) else str(val)
+            os.environ[env_var] = json.dumps(val) if isinstance(val, (list, dict)) else str(val) if val is not None else ""
 
     browser_config = defaults.get("browser", {})
     if "inactivity_timeout" in browser_config:

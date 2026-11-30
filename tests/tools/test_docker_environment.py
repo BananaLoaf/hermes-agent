@@ -60,6 +60,7 @@ def _make_dummy_env(**kwargs):
         shared_container_key=kwargs.get("shared_container_key", ""),
         shm_size=kwargs.get("shm_size", docker_env._DEFAULT_SHM_SIZE),
         snap_compat=kwargs.get("snap_compat", False),
+        auto_remove=kwargs.get("auto_remove", False),
     )
 
 
@@ -1163,7 +1164,8 @@ def test_extra_args_joined_shorthand_refuses_under_egress(monkeypatch):
         _make_dummy_env(extra_args=["-iteHTTPS_PROXY=http://10.0.0.9:3128"])
 
 
-def test_reuse_starts_stopped_container_before_attaching(monkeypatch):
+@pytest.mark.parametrize("auto_remove", [False, True])
+def test_reuse_starts_stopped_container_before_attaching(monkeypatch, auto_remove):
     """A labeled container in ``exited`` state must be restarted via
     ``docker start`` before the new Hermes process uses it. Without this
     step, ``docker exec`` against a stopped container errors out and the
@@ -1172,13 +1174,15 @@ def test_reuse_starts_stopped_container_before_attaching(monkeypatch):
     monkeypatch.setattr(docker_env, "_get_active_profile_name", lambda: "default")
     calls = _mock_subprocess_run_with_reuse(monkeypatch, ps_state="exited")
 
-    env = _make_dummy_env(task_id="reuse-stopped")
+    env = _make_dummy_env(task_id="reuse-stopped", auto_remove=auto_remove)
 
-    assert env._container_id == "reused-cid"
+    assert (env._container_id == "reused-cid") is (not auto_remove)
     start_invocations = [c for c in calls if isinstance(c[0], list) and len(c[0]) >= 2 and c[0][1] == "start"]
-    assert start_invocations, "expected docker start for exited container"
+    assert bool(start_invocations) is (not auto_remove)
     run_invocations = [c for c in calls if isinstance(c[0], list) and len(c[0]) >= 2 and c[0][1] == "run"]
-    assert not run_invocations, "should not docker run when reusing an exited container"
+    assert bool(run_invocations) is auto_remove
+    if auto_remove:
+        assert "--rm" in run_invocations[0][0]
 
 
 def test_failed_docker_run_cleans_up_orphaned_container(monkeypatch):

@@ -15,6 +15,7 @@ terminal:
   docker_deployment_id: prompower
   container_persistent: true
   docker_persist_across_processes: true
+  docker_auto_remove: true
   docker_image: nousresearch/hermes-sandbox:desktop
   cwd: /workspace
   docker_volumes:
@@ -30,7 +31,10 @@ and give each installation its own ID. Hermes checks the deployment label, profi
 and material configuration before reuse.
 
 Chats, subagents and prompt probes reuse the profile container, including after a gateway
-restart. A filesystem lock serializes first use across processes sharing the profile home.
+restart while it remains running. With `docker_auto_remove: true`, Docker removes the
+container when it stops (`--rm`); the next terminal use creates a fresh container rather
+than starting a stopped one. Bind-mounted files remain on the host; changes in the
+container writable layer are discarded. The default is `false`. A filesystem lock serializes first use across processes sharing the profile home.
 Changing image, mounts, network, resource limits or other material Docker settings replaces
 only that profile's container. Images are checked before an existing container is removed.
 Idle cleanup releases the cached gateway handle. The container stays available to other
@@ -58,26 +62,64 @@ profile path as its home directory. Provide bind mounts through `docker_volumes`
 
 ## Hidden files
 
-Hidden mounts use an administrator-managed filler. Set hidden paths inside an explicit
-directory mount:
+Set the in-container paths to deny inside an explicit profile directory mount:
 
 ```yaml
 terminal:
-  docker_mask_source: /opt/docker-volumes/prompower/hermes/hidden-file
   docker_volumes:
     - source: /opt/docker-volumes/prompower/hermes/profiles/{profile}
       target: /profile
       read_only: true
   docker_hidden_files:
     - /profile/config.yaml
+    - /profile/.env
 ```
 
-`docker_mask_source` is resolved inside the active profile and used as the host source
-for every path in `docker_hidden_files`. These masks are always read-only. Ordinary
-`docker_volumes` entries require `source` and do not accept a `hidden` field.
+Hermes loads a per-profile AppArmor policy before starting the terminal and selects it
+with `--security-opt=apparmor=<profile>`. The policy extends Docker's default AppArmor
+rules with literal file-path denies. It is enforced by the kernel for each access,
+including files created after container startup and files atomically replaced on the host.
+The names stay visible in directory listings; opening protected files is denied.
+No filler mounts, `MaskedPaths` API adapter or per-command content probes are used.
 
-The filler should be a read-only file prepared by the deployment on the Docker host.
-Hermes passes the configured masks to Docker after the directory mounts.
+The Docker host must have AppArmor enabled and `/usr/sbin/apparmor_parser` installed.
+Install the host tools manually on Ubuntu: `sudo apt update && sudo apt install -y apparmor apparmor-utils`. Hermes loads the generated policy
+through a short-lived `docker.io/nicolaka/netshoot:v0.16` loader with MAC_ADMIN and SYS_CHROOT.
+Only this fixed loader gets those capabilities and runs with AppArmor unconfined. It reads
+the host root through a read-only bind, enters it to use the host's parser, and gets a separate
+writable securityfs bind for loading policy. It has no network and receives only the generated
+policy on stdin. The terminal keeps its existing dropped capabilities and no-new-privileges.
+No persistent service or extra privileges are added to the Hermes container.
+
+When hidden paths are configured, unavailable AppArmor, loader failure, a privileged
+terminal or an explicit AppArmor override aborts startup. The attached container's
+AppArmor profile is verified before terminal initialization; a mismatch removes it.
+A change to the policy changes the profile container's material configuration and recreates it.
+
+The policy protects the configured paths and their resolved files. It cannot identify secret
+content copied to a different allowed name. Keep the protected path list complete and do not
+export secrets through additional aliases or environment variables to the terminal.
+
+The Linux integration test covers existing files, later creation and atomic replacement:
+`HERMES_TEST_APPARMOR=1 scripts/run_tests.sh tests/tools/test_docker_apparmor_e2e.py`.
+Run it on the Linux Docker host with AppArmor and its userspace tools installed.
 
 This is opt-in. Deployment templates, enabled toolsets and standalone plugins are not changed
 by enabling support in the Hermes codebase.
+
+
+## Terminal network
+
+Select a network with `docker_network_name`:
+
+```yaml
+terminal:
+  docker_network_name: prompower_terminal
+```
+
+The default is `null`: no named network is created or selected.
+When a name is set, Hermes creates the network before starting the container if it is absent:
+bridge driver, IPv6 disabled, `com.docker.network.bridge.enable_icc=false`.
+Existing networks are reused without modification. The deployment playbook does not
+need to create this network. Docker's built-in `bridge`, `host`, `none` and
+`container:<id>` modes are passed through without network creation.

@@ -851,6 +851,8 @@ def _get_env_config() -> dict[str, Any]:
         "docker_volumes": docker_volumes,
         "docker_env": docker_env,
         "docker_run_as_host_user": _tenv_bool("TERMINAL_DOCKER_RUN_AS_HOST_USER", "false"),
+        "docker_network_name": _tenv("TERMINAL_DOCKER_NETWORK_NAME", "").strip() or None,
+        "docker_auto_remove": _tenv_bool("TERMINAL_DOCKER_AUTO_REMOVE", "false"),
         "docker_snap_compat": _tenv_bool("TERMINAL_DOCKER_SNAP_COMPAT", "false"),
         "docker_network": _tenv_bool("TERMINAL_DOCKER_NETWORK", "true"),
         "docker_extra_args": docker_extra_args,

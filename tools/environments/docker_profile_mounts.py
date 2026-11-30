@@ -25,12 +25,7 @@ def _path(value: str, context: dict) -> str:
 def normalize_mounts(volumes: list, scope: dict) -> list[dict]:
     mounts, targets = [], set()
     context = {key: scope[key] for key in ('profile', 'profile_home')}
-    hidden_files = scope.get('hidden_files', [])
-    if not isinstance(hidden_files, list) or any(not isinstance(path, str) for path in hidden_files):
-        raise ValueError('docker_hidden_files must be a list of in-container file paths')
-    entries = [(entry, False) for entry in volumes]
-    entries += [(dict(source=scope.get('mask_source'), target=path, read_only=True), True) for path in hidden_files]
-    for entry, hidden in entries:
+    for entry in volumes:
         if isinstance(entry, str):
             parts = entry.rsplit(':', 2)
             if len(parts) not in (2, 3) or len(parts) == 3 and parts[2] not in ('ro', 'rw'):
@@ -42,18 +37,17 @@ def normalize_mounts(volumes: list, scope: dict) -> list[dict]:
         if type(read_only) is not bool:
             raise ValueError('Docker mount read_only must be a boolean')
         source_value = entry.get('source')
-        if hidden and not source_value:
-            raise ValueError('Hidden files require terminal.docker_mask_source')
-        if not hidden and not source_value:
-            raise ValueError('Non-hidden Docker mounts require an explicit source')
+        if not source_value:
+            raise ValueError('Docker mounts require an explicit source')
         source, target = _path(source_value, context), _path(entry.get('target'), context)
         if target == '/' or target in targets:
             raise ValueError('Docker mount targets must be unique and cannot replace /')
         targets.add(target)
-        mounts.append(dict(source=source, target=target, read_only=read_only, hidden=hidden))
-    # Parent mounts must exist before their file masks, independent of YAML order.
-    mounts.sort(key=lambda m: (m['hidden'], len(PurePosixPath(m['target']).parts)))
-    _check_masks(mounts)
+        mounts.append(dict(source=source, target=target, read_only=read_only, hidden=False))
+    # Parent directory mounts precede explicit nested mounts, independent of YAML order.
+    mounts.sort(key=lambda m: len(PurePosixPath(m['target']).parts))
+    masks = [dict(target=target, hidden=True) for target in hidden_paths(scope)]
+    _check_masks([*mounts, *masks])
     return mounts
 
 
@@ -66,15 +60,22 @@ def _check_masks(mounts: list[dict]) -> None:
         parent = max(parents, key=lambda m: len(m['target']))
         relative = PurePosixPath(mask['target']).relative_to(parent['target'])
         original = PurePosixPath(parent['source']) / relative
-        for other in mounts:
+        for other in (m for m in mounts if not m['hidden']):
             source = PurePosixPath(other['source'])
             if not other['hidden'] and original.is_relative_to(source):
                 alias = str(PurePosixPath(other['target']) / original.relative_to(source))
                 if alias not in hidden_targets:
                     raise ValueError('A second mount exposes the hidden file without a mask')
-            if not other['read_only'] and PurePosixPath(mask['source']).is_relative_to(source):
-                raise ValueError('The hidden-file filler cannot also be exposed through a writable mount')
+
 
 
 def bind_spec(mount: dict) -> str:
     return f"type=bind,source={mount['source']},target={mount['target']}" + (',readonly' if mount['read_only'] else '')
+
+
+def hidden_paths(scope: dict) -> list[str]:
+    paths = scope.get('hidden_files', [])
+    if not isinstance(paths, list) or any(not isinstance(path, str) for path in paths):
+        raise ValueError('docker_hidden_files must be a list of in-container file paths')
+    context = {key: scope[key] for key in ('profile', 'profile_home')}
+    return list(dict.fromkeys(_path(path, context) for path in paths))

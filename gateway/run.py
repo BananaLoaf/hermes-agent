@@ -2026,6 +2026,8 @@ def _bridge_terminal_config_to_env(_terminal_cfg: dict) -> None:
         "docker_network": "TERMINAL_DOCKER_NETWORK",
         "docker_run_as_host_user": "TERMINAL_DOCKER_RUN_AS_HOST_USER",
         "docker_snap_compat": "TERMINAL_DOCKER_SNAP_COMPAT",
+        "docker_auto_remove": "TERMINAL_DOCKER_AUTO_REMOVE",
+        "docker_network_name": "TERMINAL_DOCKER_NETWORK_NAME",
         "docker_persist_across_processes": "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES",
         "docker_shared_container_key": "TERMINAL_DOCKER_SHARED_CONTAINER_KEY",
         "docker_orphan_reaper": "TERMINAL_DOCKER_ORPHAN_REAPER",
@@ -2043,7 +2045,7 @@ def _bridge_terminal_config_to_env(_terminal_cfg: dict) -> None:
             # SSH cwd is interpreted by the remote shell: keep "~". Predicate shared w/ terminal_tool.
             if isinstance(_val, str) and not _is_ssh_remote_tilde_cwd(_terminal_backend, _val.strip()):
                 _val = os.path.expanduser(_val)
-        os.environ[_env_var] = json.dumps(_val) if isinstance(_val, (list, dict)) else str(_val)
+        os.environ[_env_var] = json.dumps(_val) if isinstance(_val, (list, dict)) else str(_val) if _val is not None else ""
 
 
 def _bridge_auxiliary_config_to_env(_auxiliary_cfg: dict) -> None:
