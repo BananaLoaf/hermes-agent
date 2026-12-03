@@ -809,6 +809,18 @@ async def list_profiles_endpoint():
     return await _read_profiles()
 
 
+@router.post("/api/profiles/{name}/refresh-mcp")
+def refresh_profile_mcp_endpoint(name: str):
+    from gateway.control_socket import query_gateway_control
+
+    _resolve_profile_dir(name)
+    result = query_gateway_control(
+        get_process_hermes_home(), "refresh-profile-mcp", params={"name": name}, timeout=30.0)
+    if not result or result.get("refreshed") is not True:
+        raise HTTPException(status_code=503, detail="Profile MCP refresh unavailable")
+    return {"ok": True, **result}
+
+
 @router.post("/api/profiles")
 async def create_profile_endpoint(body: ProfileCreate):
     from hermes_cli import profiles as profiles_mod
