@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from hermes_constants import get_hermes_home
+from hermes_cli.config_defaults import DEFAULT_DOCKER_ENTRYPOINT
 from tools.environments.base import BaseEnvironment, EnvironmentConnectionError, _SHELL_ENV_NAME_RE, get_sandbox_dir
 from tools.terminal_tool_config import (
     _host_path_key, _is_windows_drive_path, cwd_follows_host_mount,
@@ -159,7 +160,8 @@ def _is_volatile_mount_spec(spec: str) -> bool:
         return False
 
 
-def _reuse_environment_fingerprint(*, image: str, mount_args: list[str], hermes_home: str) -> str:
+def _reuse_environment_fingerprint(*, image: str, mount_args: list[str], hermes_home: str,
+                                   entrypoint: str = "") -> str:
     """Hash immutable configuration so reuse cannot silently attach to stale mounts.
 
     Hash requested values rather than exposing profile paths and volume sources in labels.
@@ -175,9 +177,10 @@ def _reuse_environment_fingerprint(*, image: str, mount_args: list[str], hermes_
         (f"<volatile-tempdir-mount>:{spec.split(':', 1)[1]}"
          if _is_volatile_mount_spec(spec) else spec)
         for spec in mount_args]
-    payload = json.dumps(
-        {"image": image, "mount_args": canonical_mounts, "hermes_home": normalized_home},
-        sort_keys=True, separators=(",", ":"))
+    material = {"image": image, "mount_args": canonical_mounts, "hermes_home": normalized_home}
+    if entrypoint:
+        material["entrypoint"] = entrypoint
+    payload = json.dumps(material, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
@@ -687,6 +690,7 @@ class DockerEnvironment(BaseEnvironment):
         extra_args: list | None = None,
         persist_across_processes: bool = True,
         auto_remove: bool = False,
+        entrypoint: str = DEFAULT_DOCKER_ENTRYPOINT,
         network_name: str | None = None,
         shm_size: str = _DEFAULT_SHM_SIZE,
         shared_container_key: str = "",
@@ -704,6 +708,8 @@ class DockerEnvironment(BaseEnvironment):
         self._persistent = persistent_filesystem
         self._persist_across_processes = persist_across_processes
         self._auto_remove = auto_remove
+        entrypoint = entrypoint.strip()
+        self._entrypoint = "" if entrypoint == DEFAULT_DOCKER_ENTRYPOINT else entrypoint
         self._network_name = network_name
         if network_name:
             extra_args = [*(extra_args or []), "--network=" + network_name]
@@ -750,19 +756,29 @@ class DockerEnvironment(BaseEnvironment):
         from tools.environments.docker_apparmor import configure
         apparmor_args = configure(self, validated_extra)
 
+        from tools.environments.docker_profile import GATED_ENTRYPOINT
+
         passive_start = self._profile_scope is not None and "firewall" in self._profile_scope
-        self._idle_command = ["sleep", "infinity"]
-        if passive_start:
+        self._idle_command = DEFAULT_DOCKER_ENTRYPOINT.split()
+        if self._entrypoint:
+            validated_extra += ["--entrypoint=/bin/sh"]
+            if passive_start:
+                validated_extra += ["--no-healthcheck"]
+                self._idle_command = ["-c", GATED_ENTRYPOINT, "hermes-terminal", self._entrypoint]
+            else:
+                self._idle_command = ["-c", self._entrypoint]
+        elif passive_start:
             # Run only sleep while the profile firewall is being installed.
             validated_extra += ["--entrypoint=/bin/sleep", "--no-healthcheck"]
-            self._idle_command = ["infinity"]
+            self._idle_command = self._idle_command[1:]
 
         # s6-overlay images (e.g. hermes-agent:latest) already use /init as PID 1 and exec
         # /run/s6/basedir/bin/init during startup. For those images we must (a) skip Docker's --init (two
         # competing PID-1 inits) and (b) mount /run with exec instead of noexec, or s6 stage0 dies with exit
         # 126 "Permission denied". Detected once here; defaults are kept on any inspection failure. See
         # issue #34628.
-        image_uses_s6_init = not passive_start and _image_uses_init_entrypoint(self._docker_exe, image)
+        image_uses_s6_init = (not passive_start and not self._entrypoint
+                              and _image_uses_init_entrypoint(self._docker_exe, image))
         if image_uses_s6_init:
             logger.info(
                 "Docker: image %s uses /init (s6-overlay) as entrypoint — "
@@ -801,7 +817,7 @@ class DockerEnvironment(BaseEnvironment):
         if not shared_container_key:
             self._labels[_ENVIRONMENT_LABEL_KEY] = _reuse_environment_fingerprint(
                 image=image, mount_args=[*writable_args, *volume_args],
-                hermes_home=str(get_hermes_home()))
+                hermes_home=str(get_hermes_home()), entrypoint=self._entrypoint)
         # Saved for container recreation on "No such container" recovery.
         self._image = image
         self._image_pinned = image_pinned
@@ -815,8 +831,6 @@ class DockerEnvironment(BaseEnvironment):
         reused = connect(self, task_label, profile_name, egress_label, network)
         if reused:
             strip_sandbox_privileges(self._docker_exe, self._container_id)
-        from tools.environments.docker_apparmor import verify
-        verify(self)
         reclaim_sandbox_files(self._docker_exe, self._container_id, self._sandbox_mounts)
 
         # Init-time env forwarding args seed the snapshot.
@@ -1058,8 +1072,7 @@ class DockerEnvironment(BaseEnvironment):
             return e
 
     def _run_command(self, name: str, workdir: str) -> list[str]:
-        """``docker run -d`` argv for a fresh ``sleep infinity`` container (idle reaper handles
-        lifetime). s6-overlay images already provide PID 1, so ``--init`` is skipped for them."""
+        """Build the detached Docker launch command. s6 images supply their own PID 1."""
         label_args = [arg for k, v in self._labels.items() for arg in ("--label", f"{k}={v}")]
         return [
             # tini/catatonit as PID 1 reaps zombie children — but s6-overlay images already provide their

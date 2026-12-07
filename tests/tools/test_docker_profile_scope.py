@@ -198,13 +198,24 @@ def test_profile_restart_reports_docker_error(profiles, daemon, monkeypatch):
     assert daemon.containers[name]['Id'] == first._container_id
 
 
-def test_profile_firewall_is_required_before_session_init(profiles, daemon, monkeypatch):
-    from tools.environments import docker_profile_firewall
+@pytest.mark.parametrize('entrypoint', [None, 'exec sleep 3600'])
+def test_profile_firewall_is_required_before_session_init(profiles, daemon, monkeypatch, entrypoint):
+    from tools import terminal_tool
+    from tools.environments import docker_profile_firewall, remote_common
+    from tools.terminal_tool_backends import _create_environment
 
     home = profiles[0]
     path = home / 'config.yaml'
     config = json.loads(path.read_text())
-    config['terminal'].update(docker_firewall_image='test/nft', docker_denied_cidrs=['100.64.0.0/10'])
+    config['terminal'].update(
+        docker_firewall_image='test/nft', docker_denied_cidrs=['192.168.0.0/16'],
+        docker_firewall_exceptions=[
+            {'address': '192.168.1.1', 'protocol': protocol, 'port': 53}
+            for protocol in ('tcp', 'udp')
+        ],
+    )
+    if entrypoint is not None:
+        config['terminal']['docker_entrypoint'] = entrypoint
     path.write_text(json.dumps(config))
     monkeypatch.setattr(docker_profile_firewall, 'run_capture', daemon)
     events = []
@@ -214,28 +225,49 @@ def test_profile_firewall_is_required_before_session_init(profiles, daemon, monk
         if 'test/nft' in args:
             assert '--cap-add=NET_ADMIN' in args
             assert args[args.index('--network') + 1].startswith('container:')
-            assert 'ip daddr { 100.64.0.0/10 } drop' in kwargs['input']
+            lines = kwargs['input'].splitlines()
+            deny = lines.index('        ip daddr { 192.168.0.0/16 } drop')
+            for protocol in ('tcp', 'udp'):
+                assert lines.index(f'        ip daddr 192.168.1.1 {protocol} dport 53 accept') < deny
             events.append('firewall')
             return subprocess.CompletedProcess(args, 0 if firewall_ok else 1, '', 'nft failed')
         return daemon(args, **kwargs)
 
+    def capture(args, **kwargs):
+        if args[1] == 'exec' and '--user=0:0' in args:
+            events.append('release')
+        return daemon(args, **kwargs)
+
+    def create():
+        with selected(home):
+            resolved = terminal_tool._get_env_config()
+            assert resolved['docker_entrypoint'] == (entrypoint or 'sleep infinity')
+            return _create_environment('docker', image='image-one', cwd='/workspace', timeout=60,
+                                       container_config=resolved)
+
+    monkeypatch.setattr(remote_common, 'run_capture', capture)
     monkeypatch.setattr(docker_profile_firewall.subprocess, 'run', run)
     monkeypatch.setattr(docker_env.DockerEnvironment, 'init_session', lambda _: events.append('init'))
     with pytest.raises(RuntimeError, match='nft failed'):
-        environment(home)
+        create()
     assert events == ['firewall']
     launch = next(call for call in daemon.calls if '-d' in call)
-    assert launch[-4:] == ['--entrypoint=/bin/sleep', '--no-healthcheck', 'image-one', 'infinity']
+    if entrypoint:
+        assert '--entrypoint=/bin/sh' in launch
+        assert launch[-1] == entrypoint
+    else:
+        assert launch[-4:] == ['--entrypoint=/bin/sleep', '--no-healthcheck', 'image-one', 'infinity']
     assert 'NET_ADMIN' not in str(launch)
 
     firewall_ok = True
-    live = environment(home)
-    assert events[-2:] == ['firewall', 'init']
+    live = create()
+    activated = ['firewall', 'release', 'init'] if entrypoint else ['firewall', 'init']
+    assert events == ['firewall', *activated]
 
     daemon.containers[live._profile_scope['name']]['State']['Running'] = False
-    assert environment(home)._container_id == live._container_id
+    assert create()._container_id == live._container_id
     assert any(call[1] == 'start' for call in daemon.calls)
-    assert events == ['firewall', 'firewall', 'init', 'firewall', 'init']
+    assert events == ['firewall', *activated, *activated]
 
 
 def test_simultaneous_first_use_creates_only_one_container(profiles, daemon):

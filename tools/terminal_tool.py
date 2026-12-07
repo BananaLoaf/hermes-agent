@@ -790,6 +790,7 @@ def _resolve_config_cwd(env_type: str, mount_docker_cwd: bool) -> tuple:
 def _get_env_config() -> dict[str, Any]:
     """Resolve the terminal configuration dict from TERMINAL_* env vars."""
     from hermes_cli.config_defaults import DEFAULT_SANDBOX_IMAGE as default_image
+    from hermes_cli.config_defaults import DEFAULT_DOCKER_ENTRYPOINT
     _ensure_terminal_env_bridged()
     env_type = _tenv("TERMINAL_ENV", "local")
     mount_docker_cwd = _tenv_bool("TERMINAL_DOCKER_MOUNT_CWD_TO_WORKSPACE", "false")
@@ -853,6 +854,8 @@ def _get_env_config() -> dict[str, Any]:
         "docker_run_as_host_user": _tenv_bool("TERMINAL_DOCKER_RUN_AS_HOST_USER", "false"),
         "docker_network_name": _tenv("TERMINAL_DOCKER_NETWORK_NAME", "").strip() or None,
         "docker_auto_remove": _tenv_bool("TERMINAL_DOCKER_AUTO_REMOVE", "false"),
+        "docker_entrypoint": (_tenv("TERMINAL_DOCKER_ENTRYPOINT", DEFAULT_DOCKER_ENTRYPOINT)
+                              if env_type == "docker" else DEFAULT_DOCKER_ENTRYPOINT),
         "docker_snap_compat": _tenv_bool("TERMINAL_DOCKER_SNAP_COMPAT", "false"),
         "docker_network": _tenv_bool("TERMINAL_DOCKER_NETWORK", "true"),
         "docker_extra_args": docker_extra_args,

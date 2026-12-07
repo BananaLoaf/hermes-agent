@@ -2027,6 +2027,8 @@ def _bridge_terminal_config_to_env(_terminal_cfg: dict) -> None:
         "docker_run_as_host_user": "TERMINAL_DOCKER_RUN_AS_HOST_USER",
         "docker_snap_compat": "TERMINAL_DOCKER_SNAP_COMPAT",
         "docker_auto_remove": "TERMINAL_DOCKER_AUTO_REMOVE",
+        "docker_entrypoint": "TERMINAL_DOCKER_ENTRYPOINT",
+        "docker_firewall_exceptions": "TERMINAL_DOCKER_FIREWALL_EXCEPTIONS",
         "docker_network_name": "TERMINAL_DOCKER_NETWORK_NAME",
         "docker_persist_across_processes": "TERMINAL_DOCKER_PERSIST_ACROSS_PROCESSES",
         "docker_shared_container_key": "TERMINAL_DOCKER_SHARED_CONTAINER_KEY",

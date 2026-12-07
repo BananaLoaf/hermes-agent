@@ -13,6 +13,11 @@ from tools.environments.docker_profile_firewall import apply_firewall, firewall_
 from tools.terminal_scope import terminal_env
 
 
+# /run is a container tmpfs, so a Docker restart cannot reuse the previous gate.
+_ENTRYPOINT_GATE = '/run/.hermes-terminal-start'
+GATED_ENTRYPOINT = f'while [ ! -d {_ENTRYPOINT_GATE} ]; do sleep 0.1; done\nexec /bin/sh -c "$1"'
+
+
 def profile_scope() -> dict | None:
     mode = terminal_env('TERMINAL_ISOLATION_SCOPE', 'default')
     if mode not in {'default', 'profile'}:
@@ -79,6 +84,21 @@ def creation_lock(scope: dict | None):
     return _FileLock(Path(scope['profile_home']) / 'sandboxes' / 'docker' / f".{scope['identity']}.lock")
 
 
+def _activate_container(environment, container_id, scope):
+    from tools.environments.docker_apparmor import verify
+    from tools.environments.remote_common import run_capture
+
+    verify(environment, container_id)
+    apply_firewall(environment._docker_exe, container_id, scope)
+    if environment._entrypoint and 'firewall' in scope:
+        run_capture(
+            [environment._docker_exe, 'exec', '--user=0:0', container_id,
+             'mkdir', '-p', _ENTRYPOINT_GATE],
+            timeout=15, check=True,
+        )
+    environment._container_id = container_id
+
+
 def connect(environment, task_label, profile_name, egress_label, network):
     from tools.environments.docker_profile_runtime import ensure_network
     ensure_network(environment)
@@ -106,15 +126,12 @@ def connect(environment, task_label, profile_name, egress_label, network):
                     if started.returncode:
                         detail = started.stderr.strip() or started.stdout.strip() or f'exit code {started.returncode}'
                         raise RuntimeError(f"Cannot start profile Docker container {scope['name']}: {detail}")
-                apply_firewall(environment._docker_exe, current['Id'], scope)
-                environment._container_id = current['Id']
+                _activate_container(environment, current['Id'], scope)
                 return True
             if not environment._image_available_locally():
                 raise RuntimeError('Replacement image is unavailable; existing profile container was preserved')
             run_capture([environment._docker_exe, 'rm', '-f', current['Id']], timeout=30, check=True)
         elif 'No such' not in probe.stderr:
             raise RuntimeError('Cannot inspect profile Docker identity: ' + probe.stderr.strip())
-        container_id = environment._docker_run(environment.cwd)
-        apply_firewall(environment._docker_exe, container_id, scope)
-        environment._container_id = container_id
+        _activate_container(environment, environment._docker_run(environment.cwd), scope)
         return False

@@ -46,6 +46,8 @@ def apply_profile_labels(environment, image, resources, user_args, extra, *, req
                     egress=environment._labels.get('hermes-egress', ''), cwd=environment.cwd)
     if 'firewall' in scope:
         material['firewall'] = scope['firewall']
+    if environment._entrypoint:
+        material['entrypoint'] = environment._entrypoint
     digest = hashlib.sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()
     environment._labels.update({
         'hermes-profile': scope['profile'],

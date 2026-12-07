@@ -90,6 +90,7 @@ _TERMINAL_ENV_MAPPINGS = {
         "container_disk", "container_persistent", "docker_volumes", "docker_env", "docker_extra_args",
         "docker_shm_size", "docker_mount_cwd_to_workspace", "docker_network", "docker_run_as_host_user",
         "docker_snap_compat", "docker_auto_remove", "docker_network_name",
+        "docker_firewall_exceptions", "docker_entrypoint",
         "docker_persist_across_processes", "docker_shared_container_key", "docker_orphan_reaper",
         "sandbox_dir", "persistent_shell",
     )

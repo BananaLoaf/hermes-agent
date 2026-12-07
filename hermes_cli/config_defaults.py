@@ -10,6 +10,7 @@ docs of config.yaml.
 #: (the 3.14 pin shipped between the two without a migration); a saved config still holding one
 #: is the template copied, and the config migration unsets it, never a user's own pin.
 DEFAULT_SANDBOX_IMAGE = "nousresearch/hermes-sandbox:desktop"
+DEFAULT_DOCKER_ENTRYPOINT = "sleep infinity"
 LEGACY_SANDBOX_IMAGES = ("nikolaik/python-nodejs:python3.11-nodejs20", "nikolaik/python-nodejs:python3.14-nodejs22")
 LEGACY_SANDBOX_IMAGE = LEGACY_SANDBOX_IMAGES[0]
 # Vercel Sandbox managed image (Vercel deprecated its `runtime` presets in Aug 2026).
@@ -300,9 +301,11 @@ DEFAULT_CONFIG = {
         "docker_deployment_id": "",
         "docker_network_name": None,  # Optional named bridge, created on first use
         "docker_auto_remove": False,  # Docker removes the container when it stops
+        "docker_entrypoint": DEFAULT_DOCKER_ENTRYPOINT,  # Shell command controlling terminal container lifetime
         "docker_hidden_files": [],  # In-container file paths denied by AppArmor
         "docker_firewall_image": "",  # Empty disables the profile firewall
         "docker_denied_cidrs": [],  # IPv4 addresses and subnets denied for the profile
+        "docker_firewall_exceptions": [],  # Rules with address (IPv4), protocol (tcp/udp), port
         "backend": "local",
         "modal_mode": "auto",
         # Remote-backend connection-class failures (SSH host unreachable, Docker daemon down):

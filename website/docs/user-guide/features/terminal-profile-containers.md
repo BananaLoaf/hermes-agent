@@ -123,3 +123,31 @@ bridge driver, IPv6 disabled, `com.docker.network.bridge.enable_icc=false`.
 Existing networks are reused without modification. The deployment playbook does not
 need to create this network. Docker's built-in `bridge`, `host`, `none` and
 `container:<id>` modes are passed through without network creation.
+
+To allow DNS to a router inside a blocked subnet, add narrow exceptions to the
+profile firewall and set Docker's resolver explicitly:
+
+```yaml
+terminal:
+  docker_firewall_image: docker.io/nicolaka/netshoot:v0.16
+  docker_denied_cidrs: [192.168.0.0/16]
+  docker_firewall_exceptions:
+    - {address: 192.168.1.1, protocol: udp, port: 53}
+    - {address: 192.168.1.1, protocol: tcp, port: 53}
+  docker_extra_args: [--dns=192.168.1.1]
+```
+
+The firewall accepts these IPv4 address, protocol and port combinations before
+applying the subnet denies. Exceptions default to an empty list.
+
+The default `docker_entrypoint` is `sleep infinity`. Set a custom shell command
+to control the container's lifetime.
+When the profile firewall is active, Hermes releases the command after installing
+the rules. With `docker_auto_remove: true`, the container is removed when the
+command exits. The next terminal call creates another container. For example,
+this command waits until the next midnight in Moscow (UTC+3):
+
+```yaml
+terminal:
+  docker_entrypoint: 'exec sleep "$((86400 - ($(date +%s) + 10800) % 86400))"'
+```

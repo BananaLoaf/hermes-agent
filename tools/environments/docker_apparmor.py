@@ -80,17 +80,16 @@ def configure(environment, extra_args):
     return ['--security-opt=apparmor=' + name]
 
 
-def verify(environment):
+def verify(environment, container_id):
     from .remote_common import run_capture
 
     expected = environment._apparmor_profile
     if not expected:
         return
     result = run_capture([environment._docker_exe, 'inspect', '--format', '{{.AppArmorProfile}}',
-                          environment._container_id], timeout=15, check=True)
+                          container_id], timeout=15, check=True)
     if result.stdout.strip() != expected:
-        run_capture([environment._docker_exe, 'rm', '-f', environment._container_id], timeout=30, check=True)
-        environment._container_id = None
+        run_capture([environment._docker_exe, 'rm', '-f', container_id], timeout=30, check=True)
         raise RuntimeError('Terminal container is not confined by the required AppArmor profile; container removed')
 
 
