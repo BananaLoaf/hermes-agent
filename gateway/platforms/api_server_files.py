@@ -11,10 +11,11 @@ import os
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional, cast
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 try:
     from aiohttp import web
+    from aiohttp.multipart import parse_content_disposition
 except ImportError:  # pragma: no cover - mirrors api_server's optional import
     web = None  # type: ignore[assignment]
 
@@ -271,6 +272,16 @@ class OpenAIFilesRoutesMixin:
                 if payload is not None:
                     raise ValueError("invalid_request_error:Upload exactly one file per request.")
                 filename = field.filename or filename
+                _, disposition_params = parse_content_disposition(
+                    field.headers.get("Content-Disposition")
+                )
+                # aiohttp FormData encodes plain filenames, but its multipart
+                # reader only decodes extended filename parameters.
+                if "filename" in disposition_params and "filename*" not in disposition_params:
+                    try:
+                        filename = unquote(filename, errors="strict")
+                    except UnicodeDecodeError:
+                        pass
                 content_type = field.headers.get("Content-Type", content_type)
                 payload = bytearray()
                 while True:

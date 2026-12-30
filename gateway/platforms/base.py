@@ -1474,7 +1474,18 @@ def cache_document_from_bytes(data: bytes, filename: str) -> str:
     safe_name = (Path(filename).name if filename else "document").replace("\x00", "").strip()
     if not safe_name or safe_name in {".", ".."}:
         safe_name = "document"
-    filepath = cache_dir / f"doc_{uuid.uuid4().hex[:12]}_{safe_name}"
+    prefix = f"doc_{uuid.uuid4().hex[:12]}_"
+    # Leave room for the cache prefix and keep the extension for document readers.
+    byte_limit = 255 - len(prefix)
+    if len(safe_name.encode("utf-8")) > byte_limit:
+        suffix = Path(safe_name).suffix
+        suffix_size = len(suffix.encode("utf-8"))
+        if suffix_size >= byte_limit:
+            suffix, suffix_size = "", 0
+        stem = safe_name.removesuffix(suffix)
+        fitted_stem = stem.encode("utf-8")[: byte_limit - suffix_size]
+        safe_name = fitted_stem.decode("utf-8", "ignore") + suffix
+    filepath = cache_dir / f"{prefix}{safe_name}"
     # Final safety check: ensure path stays inside cache dir
     if not filepath.resolve().is_relative_to(cache_dir.resolve()):
         raise ValueError(f"Path traversal rejected: {filename!r}")

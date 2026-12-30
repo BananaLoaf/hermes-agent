@@ -86,6 +86,35 @@ async def test_files_api_round_trip_uses_telegram_document_cache(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "filename",
+    ["СКИЛЛ для МОДУЛЬНЫХ АВТОМАТИЧЕСКИХ ВЫКЛЮЧАТЕЛЕЙ.docx", "Я" * 130 + ".docx"],
+)
+async def test_files_api_preserves_unicode_filename_and_document_extension(
+    adapter, tmp_path, monkeypatch, filename
+):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    payload = b"document attachment"
+
+    async with TestClient(TestServer(_create_app(adapter))) as client:
+        uploaded = await _upload(
+            client,
+            data=payload,
+            filename=filename,
+            content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        )
+        assert uploaded.status == 200, await uploaded.text()
+        created = await uploaded.json()
+        assert created["filename"] == filename
+        record = APIFileStore().get(created["id"])
+        assert record.content_path.suffix == ".docx"
+        assert len(record.content_path.name.encode("utf-8")) <= 255
+        content = await client.get(f"/v1/files/{record.id}/content")
+        assert content.status == 200
+        assert await content.read() == payload
+
+
+@pytest.mark.asyncio
 async def test_responses_file_id_reuses_cached_path_without_copy(
     adapter, tmp_path, monkeypatch
 ):
